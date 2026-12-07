@@ -13,7 +13,11 @@ Design: `docs/superpowers/specs/2026-12-07-eink-reader-design.md`.
 swift build                       # everything
 swift test                        # Swift Testing; one test: swift test --filter "<name>"
 Scripts/bundle.sh --debug && open ".build/bundle/E-Ink Reader.app"
+Scripts/make-dmg.sh               # release disk image in .build/dist/
 ```
+
+CI (`.github/workflows/ci.yml`) builds, tests and bundles on every push to `main`
+and every pull request; `release.yml` publishes a disk image for each `v*` tag.
 
 A change is not done until `swift build` and `swift test` are both clean, with no
 warnings from our sources.
