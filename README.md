@@ -83,3 +83,7 @@ positions); `EInkRender` lays books out (PDFKit, an offscreen WebKit view that
 paginates EPUB chapters into CSS columns) and composites refresh frames with
 Metal; `EInkReader` is the app. See `CLAUDE.md` and
 `docs/superpowers/specs/2026-12-07-eink-reader-design.md`.
+
+## License
+
+MIT. See `LICENSE`.
