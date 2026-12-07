@@ -2,7 +2,6 @@ import EInkKit
 import EInkRender
 import Foundation
 import Observation
-import PDFKit
 
 /// The app's shared state: settings, the library and the caches behind it.
 @MainActor
@@ -13,7 +12,7 @@ final class AppModel {
     static let bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.fracata00.einkreader"
 
     var settings: ReaderSettings {
-        didSet { if settings != oldValue { settingsStore.save(settings) } }
+        didSet { if settings != oldValue { scheduleSettingsSave() } }
     }
     private(set) var library: LibraryIndex
     private(set) var isScanning = false
@@ -29,6 +28,8 @@ final class AppModel {
     @ObservationIgnored private let settingsStore = SettingsStore()
     @ObservationIgnored private var coverImages: [BookID: Data] = [:]
     @ObservationIgnored private var pendingOpens: [BookID] = []
+    @ObservationIgnored private var librarySave: Task<Void, Never>?
+    @ObservationIgnored private var settingsSave: Task<Void, Never>?
 
     private init() {
         let fileManager = FileManager.default
@@ -49,7 +50,7 @@ final class AppModel {
     func record(_ id: BookID) -> BookRecord? { library.records[id] }
 
     func isAvailable(_ id: BookID) -> Bool {
-        guard let record = library.records[id] else { return false }
+        guard let record = library.records[id], !record.isDamaged else { return false }
         return FileManager.default.fileExists(atPath: record.url.path)
     }
 
@@ -63,21 +64,21 @@ final class AppModel {
         isScanning = true
         defer { isScanning = false }
         let entries = await Task.detached(priority: .utility) {
-            ((try? LibraryScanner.bookFiles(in: folder)) ?? []).compactMap(Self.indexEntry)
+            ((try? LibraryScanner.bookFiles(in: folder)) ?? []).compactMap(BookIndexer.entry)
         }.value
         for entry in entries {
             library.upsert(entry.record)
             if let cover = entry.cover { coverImages[entry.record.id] = cover }
         }
-        save()
+        saveNow()
     }
 
     /// Adds a file to the library (if needed) and returns its identity.
     func open(_ url: URL) async -> BookID? {
-        guard let entry = await Task.detached(priority: .userInitiated, operation: { Self.indexEntry(url) }).value else { return nil }
+        guard let entry = await Task.detached(priority: .userInitiated, operation: { BookIndexer.entry(for: url) }).value else { return nil }
         library.upsert(entry.record)
         if let cover = entry.cover { coverImages[entry.record.id] = cover }
-        save()
+        saveNow()
         return entry.record.id
     }
 
@@ -98,35 +99,49 @@ final class AppModel {
         record.position = position
         record.lastOpened = Date()
         library.records[id] = record
-        save()
+        // Called on every page turn: write once the reader pauses, not per turn.
+        scheduleLibrarySave()
     }
 
     func remove(_ id: BookID) {
         library.records[id] = nil
         coverImages[id] = nil
-        save()
+        saveNow()
     }
 
-    private func save() {
+    /// Writes anything still waiting; called when the app quits.
+    func flush() {
+        if librarySave != nil { saveNow() }
+        if settingsSave != nil {
+            settingsSave?.cancel()
+            settingsSave = nil
+            settingsStore.save(settings)
+        }
+    }
+
+    private func saveNow() {
+        librarySave?.cancel()
+        librarySave = nil
         try? persistence.save(library)
     }
 
-    private nonisolated static func indexEntry(_ url: URL) -> (record: BookRecord, cover: Data?)? {
-        guard let format = BookFormat(url: url), let id = try? BookID.make(for: url) else { return nil }
-        switch format {
-        case .epub:
-            guard let summary = try? EPUBLoader.peek(url) else { return nil }
-            let record = BookRecord(id: id, url: url, format: .epub, title: summary.title, author: summary.authors.first)
-            return (record, summary.coverImage)
-        case .pdf:
-            let document = PDFDocument(url: url)
-            let attributes = document?.documentAttributes
-            let title = (attributes?[PDFDocumentAttribute.titleAttribute] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let author = (attributes?[PDFDocumentAttribute.authorAttribute] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let record = BookRecord(
-                id: id, url: url, format: .pdf,
-                title: title ?? url.deletingPathExtension().lastPathComponent, author: author)
-            return (record, nil)
+    private func scheduleLibrarySave() {
+        librarySave?.cancel()
+        librarySave = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.saveNow()
+        }
+    }
+
+    /// Sliders in the Settings window change the settings many times a second.
+    private func scheduleSettingsSave() {
+        settingsSave?.cancel()
+        settingsSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            self.settingsSave = nil
+            self.settingsStore.save(self.settings)
         }
     }
 }

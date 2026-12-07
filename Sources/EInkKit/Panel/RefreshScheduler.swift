@@ -20,6 +20,15 @@ public struct RefreshScheduler: Sendable {
         return .partial
     }
 
+    /// The same schedule with another interval, keeping the count since the
+    /// last full refresh: a settings change must not force an extra one.
+    public func withInterval(_ interval: Int) -> RefreshScheduler {
+        var copy = RefreshScheduler(interval: interval)
+        copy.partialsSinceFull = partialsSinceFull
+        copy.needsFull = needsFull
+        return copy
+    }
+
     public mutating func reset() {
         needsFull = true
     }

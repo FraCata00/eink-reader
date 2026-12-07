@@ -63,7 +63,7 @@ struct LibraryView: View {
             Text(record.title)
                 .font(PaperStyle.title(13))
                 .lineLimit(2)
-            Text(available ? (record.author ?? " ") : "File not found")
+            Text(record.isDamaged ? "Can't be read" : available ? (record.author ?? " ") : "File not found")
                 .font(PaperStyle.body(12))
                 .foregroundStyle(PaperStyle.secondaryInk)
                 .lineLimit(1)
@@ -75,7 +75,7 @@ struct LibraryView: View {
         .contextMenu {
             if available { Button("Read") { model.show(record.id) } }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([record.url]) }
-                .disabled(!available)
+                .disabled(!FileManager.default.fileExists(atPath: record.url.path))
             Divider()
             Button("Remove from Library") { model.remove(record.id) }
         }

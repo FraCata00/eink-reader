@@ -29,7 +29,9 @@ public final class PanelRenderer {
     private var partial = false
     private var panelSize = (width: 0, height: 0)
     private var drawableSize = (width: 0, height: 0)
-    private var lastFrameBuffer: MTLCommandBuffer?
+    /// The last command buffer handed out or committed, frames and ghost passes
+    /// alike. The queue runs them in order, so waiting on it waits on all.
+    private var lastCommitted: MTLCommandBuffer?
     static let grainTile = 256
 
     public init(device: MTLDevice) throws {
@@ -84,9 +86,11 @@ public final class PanelRenderer {
     /// Makes `page` the panel's new target and works out the ghost it leaves.
     public func beginRefresh(to page: GrayImage, kind: RefreshKind) {
         precondition(page.width == panelSize.width && page.height == panelSize.height, "page size must match the panel")
-        // Pages upload with a CPU copy into a texture the last frame may still be
-        // reading; a frame costs well under a millisecond, so waiting is free.
-        lastFrameBuffer?.waitUntilCompleted()
+        // Pages upload with a CPU copy into a texture the last GPU work (a frame,
+        // or the previous ghost pass when no frame was drawn, as in an occluded
+        // window) may still be reading; that work takes well under a
+        // millisecond, so waiting is free.
+        lastCommitted?.waitUntilCompleted()
         current ^= 1
         partial = kind == .partial
         upload(page.pixels, to: targets[current], bytesPerRow: page.width)
@@ -102,13 +106,14 @@ public final class PanelRenderer {
         encoder.endEncoding()
         // Same queue as the frames, so the ghost is ready before any frame reads it.
         buffer.commit()
+        lastCommitted = buffer
     }
 
     /// A command buffer for drawing frames. Use this rather than the queue
     /// directly, so the next refresh can wait for the frame to finish.
     public func makeFrameCommandBuffer() -> MTLCommandBuffer? {
         let buffer = commandQueue.makeCommandBuffer()
-        lastFrameBuffer = buffer
+        lastCommitted = buffer
         return buffer
     }
 

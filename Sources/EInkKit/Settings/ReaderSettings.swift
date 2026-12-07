@@ -36,3 +36,23 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
         libraryFolder = try c.decodeIfPresent(URL.self, forKey: .libraryFolder)
     }
 }
+
+/// What an open book must do when the settings change, cheapest first.
+public enum SettingsChange: Sendable, Equatable {
+    case none
+    /// Paper, ink, grain, ghosting or refresh interval: the dithered pages stay.
+    case panelOnly
+    /// Gray levels: every page must be dithered again.
+    case redither
+    /// Typography or panel pixel size: the book must be laid out again.
+    case relayout
+}
+
+extension ReaderSettings {
+    public func changeEffect(from old: ReaderSettings) -> SettingsChange {
+        if typography != old.typography || panel.pixelScale != old.panel.pixelScale { return .relayout }
+        if panel.grayLevels != old.panel.grayLevels { return .redither }
+        if panel != old.panel { return .panelOnly }
+        return .none
+    }
+}

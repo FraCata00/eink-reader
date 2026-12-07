@@ -9,7 +9,8 @@ import Metal
 /// Everything that touches the panel or the page source goes through one serial
 /// chain of tasks, so refreshes never overlap and a layout never races a page
 /// turn. Page turns are additionally gated by `TurnQueue`: while one plays, at
-/// most one more waits.
+/// most one more waits. Other input (menus, refreshes, settings) goes through
+/// coalescers, so a held key or a dragged slider queues one refresh, not dozens.
 @MainActor
 final class ReaderController {
     private enum Overlay: Equatable {
@@ -32,7 +33,11 @@ final class ReaderController {
     private lazy var host = OffscreenWebHost()
     private var renderer: PanelRenderer?
     private var source: (any PageSource)?
-    private var failure: (title: String, detail: String)?
+    /// Set when the book cannot be opened at all; never cleared.
+    private var openFailure: (title: String, detail: String)?
+    /// Set when the last layout failed; a later layout that works clears it.
+    private var layoutFailure: (title: String, detail: String)?
+    private var failure: (title: String, detail: String)? { openFailure ?? layoutFailure }
     private var opened = false
 
     private var settings: ReaderSettings
@@ -45,6 +50,11 @@ final class ReaderController {
     private var scheduler: RefreshScheduler
     private var turns = TurnQueue()
     private var cache = PageCache<CacheKey, GrayImage>(capacity: 5)
+    private var refreshRequests = Coalescer<RefreshKind>.refreshes
+    private var settingsRequests = Coalescer<ReaderSettings>.latest
+    /// Whether the panel currently shows a menu, as opposed to `overlay`, which
+    /// is what the next refresh will show.
+    private var overlayOnScreen = false
 
     private var chain: Task<Void, Never>?
     private var relayoutTask: Task<Void, Never>?
@@ -80,15 +90,15 @@ final class ReaderController {
 
     // MARK: Opening and layout
 
-    private func openIfNeeded() {
+    private func openIfNeeded() async {
         guard !opened else { return }
         opened = true
         guard let record = model.record(bookID) else {
-            failure = ("Can't open this book", "It is no longer in the library.")
+            openFailure = ("Can't open this book", "It is no longer in the library.")
             return
         }
         guard FileManager.default.fileExists(atPath: record.url.path) else {
-            failure = ("Can't open this book", "The file is no longer at \(record.url.path(percentEncoded: false)).")
+            openFailure = ("Can't open this book", "The file is no longer at \(record.url.path(percentEncoded: false)).")
             return
         }
         do {
@@ -96,13 +106,18 @@ final class ReaderController {
             case .pdf:
                 source = try PDFPageSource(url: record.url)
             case .epub:
-                let book = try EPUBLoader.load(record.url, id: record.id, cacheDirectory: model.bookCacheDirectory)
+                // The first open unzips the whole book: keep it off the main
+                // thread so a large illustrated EPUB does not beachball.
+                let url = record.url, id = record.id, cache = model.bookCacheDirectory
+                let book = try await Task.detached(priority: .userInitiated) {
+                    try EPUBLoader.load(url, id: id, cacheDirectory: cache)
+                }.value
                 source = EPUBPageSource(book: book, host: host)
             }
         } catch PDFSourceError.locked {
-            failure = ("Can't open this book", "This PDF is protected with a password.")
+            openFailure = ("Can't open this book", "This PDF is protected with a password.")
         } catch {
-            failure = ("Can't open this book", "The file is damaged or not a book this reader understands.")
+            openFailure = ("Can't open this book", "The file is damaged or not a book this reader understands.")
         }
     }
 
@@ -120,7 +135,7 @@ final class ReaderController {
 
     private func relayout() async {
         guard let view, let renderer, view.bounds.width > 0, view.bounds.height > 0 else { return }
-        openIfNeeded()
+        await openIfNeeded()
         // Reflowable text keeps to about 36 em (some 70 characters a line); PDF
         // pages bring their own layout and get the whole width.
         let measure = model.record(bookID)?.format == .epub ? settings.typography.fontSize * 36 : nil
@@ -143,8 +158,9 @@ final class ReaderController {
                 let target = anchor ?? defaultPosition()
                 location = try await source.location(for: target)
                 anchor = nil
+                layoutFailure = nil
             } catch {
-                failure = ("Can't show this book", "Its pages could not be laid out.")
+                layoutFailure = ("Can't show this book", "Its pages could not be laid out.")
             }
         }
         await display(kind: scheduler.next(forceFull: true))
@@ -154,22 +170,33 @@ final class ReaderController {
         model.record(bookID)?.format == .pdf ? .pdf(page: 0) : .epub(spineIndex: 0, progression: 0)
     }
 
-    /// New settings from the Settings window.
+    /// New settings from the Settings window. A slider sends many values while
+    /// it is dragged; only the newest one waiting is applied.
     func apply(_ newSettings: ReaderSettings) {
-        guard newSettings != settings else { return }
-        let old = settings
+        guard settingsRequests.submit(newSettings) else { return }
+        enqueue { [weak self] in await self?.applyPendingSettings() }
+    }
+
+    private func applyPendingSettings() async {
+        guard let newSettings = settingsRequests.take() else { return }
+        let effect = newSettings.changeEffect(from: settings)
         settings = newSettings
-        scheduler = RefreshScheduler(interval: newSettings.panel.fullRefreshInterval)
-        let needsLayout = old.typography != newSettings.typography || old.panel.pixelScale != newSettings.panel.pixelScale
-        enqueue { [weak self] in
-            guard let self else { return }
-            if needsLayout {
-                await self.relayout()
-            } else if let renderer = self.renderer, let geometry = self.geometry, let view = self.view {
-                renderer.configure(geometry: geometry, drawableSize: view.drawableSize, parameters: newSettings.panel)
-                self.cache.removeAll()
-                await self.display(kind: .full)
+        scheduler = scheduler.withInterval(newSettings.panel.fullRefreshInterval)
+        switch effect {
+        case .none:
+            return
+        case .relayout:
+            await relayout()
+        case .redither, .panelOnly:
+            guard let renderer, let geometry, let view else { return }
+            renderer.configure(geometry: geometry, drawableSize: view.drawableSize, parameters: newSettings.panel)
+            // Paper, grain and ghosting are applied by the GPU; only fewer or
+            // more gray levels change the dithered pages.
+            if effect == .redither {
+                generation += 1
+                cache.removeAll()
             }
+            await display(kind: scheduler.next(forceFull: true))
         }
     }
 
@@ -181,11 +208,12 @@ final class ReaderController {
         guard let renderer, let geometry, let view else { return }
         let page = await composedPage(geometry: geometry)
         renderer.beginRefresh(to: page, kind: kind)
+        overlayOnScreen = overlay != nil && failure == nil
         for step in kind.frames {
             view.present(step.frame, with: renderer)
             if step.hold > .zero { try? await Task.sleep(for: step.hold) }
         }
-        if overlay == nil { savePosition() }
+        if overlay == nil { await savePosition() }
     }
 
     private func composedPage(geometry: PageGeometry) async -> GrayImage {
@@ -257,18 +285,20 @@ final class ReaderController {
         }
     }
 
-    private func savePosition() {
-        guard let source, let location else { return }
-        let id = bookID
-        Task { @MainActor [model] in
-            if let position = try? await source.position(for: location) { model.savePosition(position, for: id) }
-        }
+    /// Runs inside the serial chain like every other use of the page source: a
+    /// position computed alongside a layout or a chapter load could read the
+    /// wrong chapter or the old layout.
+    private func savePosition() async {
+        guard let source, let location, failure == nil else { return }
+        if let position = try? await source.position(for: location) { model.savePosition(position, for: bookID) }
     }
 
     // MARK: Page turns
 
     private func requestTurn(_ turn: TurnQueue.Turn) {
         NSCursor.setHiddenUntilMouseMoves(true)
+        // A turn closes any menu with its own refresh, not an extra one first.
+        overlay = nil
         guard let first = turns.request(turn) else { return }
         enqueue { [weak self] in
             guard let self else { return }
@@ -284,16 +314,18 @@ final class ReaderController {
     private func perform(_ turn: TurnQueue.Turn) async {
         guard let source, let location, failure == nil else { return }
         let target = turn == .forward ? try? await source.location(after: location) : try? await source.location(before: location)
-        guard let target = target ?? nil else { return }
+        guard let target = target ?? nil else {
+            // First or last page: nothing to turn to, but a menu the turn
+            // closed must still leave the screen.
+            if overlayOnScreen { await display(kind: .partial) }
+            return
+        }
         self.location = target
         await display(kind: scheduler.next())
     }
 
     private func fullRefresh() {
-        enqueue { [weak self] in
-            guard let self else { return }
-            await self.display(kind: self.scheduler.next(forceFull: true))
-        }
+        requestRefresh(.full)
     }
 
     private func setOverlay(_ newOverlay: Overlay?) {
@@ -301,9 +333,17 @@ final class ReaderController {
         overlay = newOverlay
         // Menus refresh partially and do not count toward the next full refresh,
         // as on a real e-reader.
+        requestRefresh(.partial)
+    }
+
+    /// Queues a refresh of whatever the state is when it runs. Requests made
+    /// while one is waiting merge into it; a full request wins.
+    private func requestRefresh(_ kind: RefreshKind) {
+        guard refreshRequests.submit(kind) else { return }
         enqueue { [weak self] in
-            await self?.display(kind: .partial)
-            if newOverlay == nil { await self?.prefetch() }
+            guard let self, let kind = self.refreshRequests.take() else { return }
+            await self.display(kind: kind == .full ? self.scheduler.next(forceFull: true) : .partial)
+            if self.overlay == nil { await self.prefetch() }
         }
     }
 
@@ -342,7 +382,7 @@ final class ReaderController {
         case .contents:
             showContents()
         case .fullRefresh:
-            setOverlay(nil)
+            overlay = nil
             fullRefresh()
         case .settings:
             setOverlay(nil)
@@ -387,16 +427,18 @@ final class ReaderController {
 
         switch event.keyCode {
         case Key.right, Key.down, Key.pageDown:
-            setOverlay(nil); requestTurn(.forward)
+            requestTurn(.forward)
         case Key.left, Key.up, Key.pageUp:
-            setOverlay(nil); requestTurn(.backward)
+            requestTurn(.backward)
         case Key.space:
-            setOverlay(nil); requestTurn(shift ? .backward : .forward)
+            requestTurn(shift ? .backward : .forward)
         case Key.escape:
             if overlay != nil { setOverlay(nil) } else { view?.window?.close() }
         default:
             switch character {
-            case "r": setOverlay(nil); fullRefresh()
+            case "r":
+                overlay = nil
+                fullRefresh()
             case "t": showContents()
             case "m": setOverlay(overlay == .controls ? nil : .controls)
             default: return false
