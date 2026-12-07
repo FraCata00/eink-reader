@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+# A newer push to the same branch makes the running check pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select Xcode 26
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          swift --version
+
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: .build/checkouts
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+
+      - name: Build
+        run: swift build --build-tests 2>&1 | tee build.log
+
+      - name: No warnings from our sources
+        run: |
+          if grep -E "^$PWD/(Sources|Tests)/.*warning:" build.log; then
+            echo "::error::warnings in project sources"; exit 1
+          fi
+
+      - name: Test
+        run: swift test --skip-build
+
+      - name: Bundle the app
+        run: |
+          Scripts/bundle.sh
+          codesign --verify --deep --strict ".build/bundle/E-Ink Reader.app"
