@@ -35,9 +35,18 @@ public enum CoverRenderer {
         let unit = w / 100
         canvas.stroke(CGRect(x: 4 * unit, y: 4 * unit, width: w - 8 * unit, height: h - 8 * unit), gray: 0, width: max(1, unit))
         canvas.stroke(CGRect(x: 6 * unit, y: 6 * unit, width: w - 12 * unit, height: h - 12 * unit), gray: 0, width: max(1, unit / 2))
-        canvas.text(title, font: Fonts.serif(11 * unit, weight: .semibold), gray: 0, in: CGRect(x: 10 * unit, y: h * 0.32, width: w - 20 * unit, height: 16 * unit), alignment: .center)
+        // Up to three lines of title, centred as a block around the upper third.
+        let titleFont = Fonts.serif(11 * unit, weight: .semibold)
+        let textWidth = w - 20 * unit
+        let lines = GrayCanvas.wrappedLines(title, font: titleFont, width: textWidth, maxLines: 3)
+        let lineHeight = 14 * unit
+        var y = h * 0.36 - CGFloat(lines.count) * lineHeight / 2
+        for line in lines {
+            canvas.text(line, font: titleFont, gray: 0, in: CGRect(x: 10 * unit, y: y, width: textWidth, height: lineHeight), alignment: .center)
+            y += lineHeight
+        }
         if let author {
-            canvas.text(author, font: Fonts.serif(7 * unit), gray: 0.25, in: CGRect(x: 10 * unit, y: h * 0.32 + 18 * unit, width: w - 20 * unit, height: 10 * unit), alignment: .center)
+            canvas.text(author, font: Fonts.serif(7 * unit), gray: 0.25, in: CGRect(x: 10 * unit, y: y + 3 * unit, width: textWidth, height: 10 * unit), alignment: .center)
         }
         return canvas.image()
     }
