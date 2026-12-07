@@ -37,9 +37,18 @@ public final class EPUBPaginator {
     private var cachedLengths: [Int: Int] = [:]
 
     static let script: String = {
-        guard let url = Bundle.module.url(forResource: "pagination", withExtension: "js"),
-              let source = try? String(contentsOf: url, encoding: .utf8)
-        else { fatalError("pagination.js is missing from the EInkRender bundle") }
+        // SwiftPM's `Bundle.module` looks for the resource bundle at the root of
+        // the .app, where code signing does not allow files, and otherwise at a
+        // path on the build machine. The app ships it in Contents/Resources, so
+        // look there first; `Bundle.module` remains for tests.
+        let shipped = Bundle.main.resourceURL?
+            .appendingPathComponent("EInkReader_EInkRender.bundle")
+            .appendingPathComponent("pagination.js")
+        let url = shipped.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+            ?? Bundle.module.url(forResource: "pagination", withExtension: "js")
+        guard let url, let source = try? String(contentsOf: url, encoding: .utf8) else {
+            fatalError("pagination.js is missing from the EInkRender bundle")
+        }
         return source
     }()
 
