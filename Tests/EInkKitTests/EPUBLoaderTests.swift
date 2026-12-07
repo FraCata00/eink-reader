@@ -124,6 +124,13 @@ struct TOCParserTests {
         #expect(entries[1].url.path == "/b/Text/ch2.xhtml")
     }
 
+    @Test("Fragments are percent-decoded like paths")
+    func encodedFragment() {
+        let ncx = #"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint id="a"><navLabel><text>A</text></navLabel><content src="a.xhtml#sec%201"/></navPoint></navMap></ncx>"#
+        let entries = NCXParser.parse(Data(ncx.utf8), baseURL: URL(fileURLWithPath: "/b/", isDirectory: true))
+        #expect(entries.first?.fragment == "sec 1")
+    }
+
     @Test("Nested navigation document, ignoring other nav elements")
     func nestedNav() {
         let nav = """

@@ -104,7 +104,9 @@ final class MarkupElement {
 func resolve(href: String, against base: URL) -> (url: URL, fragment: String?) {
     let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
     let path = String(parts[0])
-    let fragment = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : nil
+    let rawFragment = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : nil
+    // Element ids are compared decoded, so "#sec%201" must find id="sec 1".
+    let fragment = rawFragment.map { $0.removingPercentEncoding ?? $0 }
     let decoded = path.removingPercentEncoding ?? path
     let url = decoded.isEmpty ? base : base.appendingPathComponent(decoded)
     return (url.standardizedFileURL, fragment)

@@ -95,6 +95,21 @@ struct LibraryTests {
         #expect(found == ["b.pdf", "a.epub"])
     }
 
+    @Test("Records saved before the damaged flag existed still decode")
+    func oldRecordsDecode() throws {
+        let json = #"{"id":"1","url":"file:///b/a.epub","format":"epub","title":"A"}"#
+        let record = try JSONDecoder().decode(BookRecord.self, from: Data(json.utf8))
+        #expect(record.title == "A" && record.isDamaged == false)
+    }
+
+    @Test("A damaged record keeps its flag through a save")
+    func damagedRoundTrip() throws {
+        var record = record("9", title: "Broken")
+        record.isDamaged = true
+        let back = try JSONDecoder().decode(BookRecord.self, from: JSONEncoder().encode(record))
+        #expect(back.isDamaged)
+    }
+
     @Test("Positions past the end clamp to the last valid place")
     func positionsClamp() {
         #expect(ReadingPosition.epub(spineIndex: 9, progression: 1.4).clamped(spineCount: 3) == .epub(spineIndex: 2, progression: 1))

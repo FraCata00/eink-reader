@@ -54,6 +54,17 @@ struct PanelMathTests {
     }
 }
 
+@Suite("Refresh timing")
+struct RefreshTimingTests {
+    private func total(_ kind: RefreshKind) -> Duration { kind.frames.map(\.hold).reduce(.zero, +) }
+
+    @Test("A partial refresh plays for 150–250 ms and a full one for 400–600 ms, as the spec says")
+    func timingsWithinSpec() {
+        #expect(total(.partial) >= .milliseconds(150) && total(.partial) <= .milliseconds(250))
+        #expect(total(.full) >= .milliseconds(400) && total(.full) <= .milliseconds(600))
+    }
+}
+
 @Suite("Refresh scheduler")
 struct RefreshSchedulerTests {
     @Test("A full refresh every sixth turn, on demand and after a reset")

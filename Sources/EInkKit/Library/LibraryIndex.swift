@@ -8,6 +8,9 @@ public struct BookRecord: Codable, Sendable, Equatable, Identifiable {
     public var author: String?
     public var position: ReadingPosition?
     public var lastOpened: Date?
+    /// The file is in the folder but could not be read as a book. Kept in the
+    /// library, so it is shown as damaged rather than silently missing.
+    public var isDamaged = false
 
     public init(
         id: BookID, url: URL, format: BookFormat, title: String, author: String?,
@@ -20,6 +23,23 @@ public struct BookRecord: Codable, Sendable, Equatable, Identifiable {
         self.author = author
         self.position = position
         self.lastOpened = lastOpened
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, url, format, title, author, position, lastOpened, isDamaged
+    }
+
+    /// Libraries saved before `isDamaged` existed decode with it false.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(BookID.self, forKey: .id)
+        url = try c.decode(URL.self, forKey: .url)
+        format = try c.decode(BookFormat.self, forKey: .format)
+        title = try c.decode(String.self, forKey: .title)
+        author = try c.decodeIfPresent(String.self, forKey: .author)
+        position = try c.decodeIfPresent(ReadingPosition.self, forKey: .position)
+        lastOpened = try c.decodeIfPresent(Date.self, forKey: .lastOpened)
+        isDamaged = try c.decodeIfPresent(Bool.self, forKey: .isDamaged) ?? false
     }
 }
 
