@@ -41,6 +41,12 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func display(_ settings: Binding<ReaderSettings>) -> some View {
+        Picker("Appearance", selection: settings.appearance) {
+            Text("Match System").tag(Appearance.system)
+            Text("Light").tag(Appearance.light)
+            Text("Dark").tag(Appearance.dark)
+        }
+        .pickerStyle(.segmented)
         Picker("Look", selection: settings.preset) {
             Text("Faithful").tag(PanelPreset.faithful)
             Text("Pronounced (4 grays)").tag(PanelPreset.pronounced)

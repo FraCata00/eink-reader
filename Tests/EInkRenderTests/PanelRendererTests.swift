@@ -68,4 +68,18 @@ struct PanelRendererTests {
         #expect(abs(Float(pixels[2]) / 255 - ink.r) <= grain / 2 + 0.01)
         #expect(abs(Float(pixels[4 * 9 + 2]) / 255 - paper.r) <= grain / 2 + 0.01)
     }
+
+    @Test("In dark mode the GPU shows light ink on dark paper")
+    func presentedDarkColours() async throws {
+        var parameters = PanelParameters.faithful
+        parameters.isDark = true
+        let renderer = try makeRenderer(size: 8, parameters: parameters)
+        var page = GrayImage(width: 8, height: 8, fill: 255)
+        page[x: 0, y: 0] = 0
+        renderer.beginRefresh(to: page, kind: .full)
+        let pixels = await renderer.presentedPixels(.settled)   // BGRA
+        #expect(abs(Float(pixels[2]) / 255 - parameters.inkColor.r) <= parameters.grain / 2 + 0.01)
+        #expect(abs(Float(pixels[4 * 9 + 2]) / 255 - parameters.paperColor.r) <= parameters.grain / 2 + 0.01)
+        #expect(pixels[2] > pixels[4 * 9 + 2])
+    }
 }

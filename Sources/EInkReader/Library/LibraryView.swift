@@ -26,9 +26,6 @@ struct LibraryView: View {
         .frame(minWidth: 520, minHeight: 400)
         .background(PaperStyle.paper)
         .foregroundStyle(PaperStyle.ink)
-        // Paper is light whatever the system appearance; a dark title bar over
-        // it would look like a hole in the page.
-        .preferredColorScheme(.light)
         .toolbar {
             ToolbarItemGroup {
                 Button("Choose Folder…", systemImage: "folder", action: chooseFolder)

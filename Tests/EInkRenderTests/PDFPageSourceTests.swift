@@ -74,6 +74,24 @@ struct CoverRendererTests {
         #expect(cover.pixels.contains { $0 < 128 })
     }
 
+    @Test("Cover titles wrap onto more lines instead of being cut short")
+    func titlesWrap() {
+        let font = Fonts.serif(22, weight: .semibold)
+        let lines = GrayCanvas.wrappedLines("The Grey Valley of Long Afternoons", font: font, width: 160, maxLines: 3)
+        #expect(lines.count >= 2)
+        #expect(lines.joined(separator: " ") == "The Grey Valley of Long Afternoons")
+        #expect(!lines.contains { $0.contains("…") })
+    }
+
+    @Test("A title too long for three lines ends the third with an ellipsis")
+    func longTitleTruncates() {
+        let font = Fonts.serif(22, weight: .semibold)
+        let title = Array(repeating: "Interminable", count: 12).joined(separator: " ")
+        let lines = GrayCanvas.wrappedLines(title, font: font, width: 160, maxLines: 3)
+        #expect(lines.count == 3)
+        #expect(lines.last?.hasSuffix("…") == true)
+    }
+
     @Test("An EPUB's cover image is used when it decodes")
     func epubCoverImage() async throws {
         let black = GrayImage(width: 20, height: 30, fill: 0).makeCGImage()

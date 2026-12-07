@@ -58,6 +58,34 @@ final class GrayCanvas {
 
     enum Alignment { case left, center, right }
 
+    /// Splits `string` into at most `maxLines` lines no wider than `width`,
+    /// breaking between words. Text left over ends the last line with "…".
+    static func wrappedLines(_ string: String, font: CTFont, width: CGFloat, maxLines: Int) -> [String] {
+        let attributes: [NSAttributedString.Key: Any] = [NSAttributedString.Key(kCTFontAttributeName as String): font]
+        func fits(_ text: String) -> Bool {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+            return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) <= width
+        }
+        var lines: [String] = []
+        var words = string.split(separator: " ").map(String.init)
+        while !words.isEmpty, lines.count < maxLines {
+            var line = words.removeFirst()
+            while let next = words.first, fits(line + " " + next) {
+                line += " " + words.removeFirst()
+            }
+            lines.append(line)
+        }
+        if !words.isEmpty, var last = lines.popLast() {
+            // Drop words until the ellipsis fits; a single overlong word is
+            // left for `text` to truncate by characters.
+            while last.contains(" "), !fits(last + "…") {
+                last = String(last[..<last.lastIndex(of: " ")!])
+            }
+            lines.append(last + "…")
+        }
+        return lines
+    }
+
     /// One line of text, vertically centred in `rect`, truncated with "…".
     func text(
         _ string: String, font: CTFont, gray: CGFloat, in rect: CGRect,

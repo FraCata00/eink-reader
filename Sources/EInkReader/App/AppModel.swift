@@ -1,3 +1,4 @@
+import AppKit
 import EInkKit
 import EInkRender
 import Foundation
@@ -12,7 +13,11 @@ final class AppModel {
     static let bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.fracata00.einkreader"
 
     var settings: ReaderSettings {
-        didSet { if settings != oldValue { scheduleSettingsSave() } }
+        didSet {
+            guard settings != oldValue else { return }
+            if settings.appearance != oldValue.appearance { applyAppearance() }
+            scheduleSettingsSave()
+        }
     }
     private(set) var library: LibraryIndex
     private(set) var isScanning = false
@@ -46,6 +51,17 @@ final class AppModel {
     }
 
     var books: [BookRecord] { library.sortedForDisplay() }
+
+    /// Sets the appearance of every window. With Light or Dark forced here,
+    /// `NSApp.effectiveAppearance` already says which panel to draw; with
+    /// System it follows the Mac, so readers resolve their panel from it alone.
+    func applyAppearance() {
+        NSApp.appearance = switch settings.appearance {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
 
     func record(_ id: BookID) -> BookRecord? { library.records[id] }
 

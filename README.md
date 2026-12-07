@@ -32,6 +32,19 @@ open ".build/bundle/E-Ink Reader.app"
 The app is signed ad hoc for the machine that built it. On first launch from a
 copied build, right-click it and choose **Open**.
 
+### Disk image and releases
+
+```sh
+Scripts/make-dmg.sh              # .build/dist/E-Ink-Reader-<version>.dmg
+```
+
+The image holds the app and a shortcut to Applications. Pushing a tag such as
+`v0.2.0` makes the Release workflow test the code, build the image and attach it
+to a GitHub release. The CI workflow builds and tests every push to `main` and
+every pull request. Everything uses free tools: SwiftPM, `hdiutil`, ad hoc
+`codesign` and GitHub-hosted runners. Builds are for Apple silicon; the app is
+not notarized, which would need a paid Apple Developer account.
+
 `swift Scripts/make-icon.swift` redraws `Resources/AppIcon.icns`.
 
 ## Using it
@@ -56,6 +69,9 @@ Each book reopens where you left it, even after a change of font size or window.
 
 - **Typography:** font (Iowan Old Style, New York, Georgia, Palatino, Charter,
   Avenir Next, Helvetica Neue), size, line height, margins. EPUB only.
+- **Appearance:** *Match System*, *Light* or *Dark*. Dark inverts the panel like
+  the dark mode of an e-reader: warm light text on near-black, with the paper
+  tone slider warming the text. The library follows; covers keep their colours.
 - **Display:** *Faithful* (16 grays, fine pixels), *Pronounced* (4 grays, coarse
   pixels), *Pronounced 1-bit*, or *Custom*: gray levels, panel pixel size,
   ghosting strength, full-refresh interval, paper tone and grain.
@@ -67,3 +83,7 @@ positions); `EInkRender` lays books out (PDFKit, an offscreen WebKit view that
 paginates EPUB chapters into CSS columns) and composites refresh frames with
 Metal; `EInkReader` is the app. See `CLAUDE.md` and
 `docs/superpowers/specs/2026-12-07-eink-reader-design.md`.
+
+## License
+
+MIT. See `LICENSE`.

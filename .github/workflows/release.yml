@@ -1,0 +1,59 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish a release with the disk image attached.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version for a test disk image (not published)"
+        required: true
+        default: "0.0.0-test"
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    name: Build disk image
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode 26
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test
+        run: swift test
+
+      - name: Build disk image
+        run: Scripts/make-dmg.sh --version "${{ steps.version.outputs.value }}"
+
+      - name: Keep the disk image with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: E-Ink-Reader-${{ steps.version.outputs.value }}
+          path: .build/dist/*.dmg
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" .build/dist/*.dmg \
+            --title "E-Ink Reader ${{ steps.version.outputs.value }}" \
+            --generate-notes \
+            --notes "Signed ad hoc, not notarized: on first launch, right-click the app and choose Open."
