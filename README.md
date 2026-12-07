@@ -12,6 +12,8 @@ e-paper display. Every page goes through a simulated e-ink panel:
 - **Paper.** Warm off-white with a fixed grain, ink that is never pure black.
 
 Nothing leaves the window: no screen recording, no overlays, no permissions.
+Books stay offline too: their scripts never run and they cannot load anything
+from the network.
 
 ## Requirements
 

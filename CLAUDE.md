@@ -38,8 +38,14 @@ warnings from our sources.
 - A composed page is dithered once on the CPU; the GPU only composites refresh
   frames. `PanelMath` is the single definition of the per-pixel formulas: the
   shader mirrors it and `PanelRendererTests` checks the two agree.
-- Memory: at most 5 composed pages and 2 web views alive; steady state under
-  300 MB with a book open on a 2560×1600 display (the target Mac has 8 GB).
+- Memory: per open book at most 5 composed pages and 2 web views; steady state
+  under 300 MB with a book open on a 2560×1600 display, counting the app's
+  WebContent process (the target Mac has 8 GB).
+- Books are untrusted: their scripts never run, the paginator's helper lives in
+  its own `WKContentWorld`, and a content rule list blocks every load that is
+  not `file:`, `data:` or `about:`.
+- Everything that touches a page source runs in the reader's serial chain;
+  `EPUBPaginator` also serializes its own calls.
 - The reading view is grayscale and never scrolls or fades.
 - Signing is ad hoc only (`codesign --sign -`). Never use a keychain identity.
 
