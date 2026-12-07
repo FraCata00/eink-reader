@@ -7,6 +7,13 @@ public enum PanelPreset: String, Codable, Sendable, CaseIterable {
     case custom
 }
 
+/// Whether the panel and the windows around it are light or dark.
+public enum Appearance: String, Codable, Sendable, CaseIterable {
+    case system
+    case light
+    case dark
+}
+
 public struct ReaderSettings: Codable, Sendable, Equatable {
     public var typography = Typography()
     public var preset: PanelPreset = .faithful
@@ -14,6 +21,7 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
     /// tuned look is not lost by trying a preset.
     public var customPanel: PanelParameters = .faithful
     public var libraryFolder: URL?
+    public var appearance: Appearance = .system
 
     public init() {}
 
@@ -34,6 +42,22 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
         preset = try c.decodeIfPresent(PanelPreset.self, forKey: .preset) ?? .faithful
         customPanel = try c.decodeIfPresent(PanelParameters.self, forKey: .customPanel) ?? .faithful
         libraryFolder = try c.decodeIfPresent(URL.self, forKey: .libraryFolder)
+        appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .system
+    }
+
+    public func isDark(systemIsDark: Bool) -> Bool {
+        switch appearance {
+        case .system: systemIsDark
+        case .light: false
+        case .dark: true
+        }
+    }
+
+    /// The panel as it is shown: the chosen look, inverted when dark.
+    public func resolvedPanel(systemIsDark: Bool) -> PanelParameters {
+        var parameters = panel
+        parameters.isDark = isDark(systemIsDark: systemIsDark)
+        return parameters
     }
 }
 
@@ -49,10 +73,13 @@ public enum SettingsChange: Sendable, Equatable {
 }
 
 extension ReaderSettings {
-    public func changeEffect(from old: ReaderSettings) -> SettingsChange {
-        if typography != old.typography || panel.pixelScale != old.panel.pixelScale { return .relayout }
-        if panel.grayLevels != old.panel.grayLevels { return .redither }
-        if panel != old.panel { return .panelOnly }
+    /// `systemWasDark` and `systemIsDark` matter only when following the system.
+    public func changeEffect(from old: ReaderSettings, systemWasDark: Bool = false, systemIsDark: Bool = false) -> SettingsChange {
+        let newPanel = resolvedPanel(systemIsDark: systemIsDark)
+        let oldPanel = old.resolvedPanel(systemIsDark: systemWasDark)
+        if typography != old.typography || newPanel.pixelScale != oldPanel.pixelScale { return .relayout }
+        if newPanel.grayLevels != oldPanel.grayLevels { return .redither }
+        if newPanel != oldPanel { return .panelOnly }
         return .none
     }
 }

@@ -56,6 +56,9 @@ Each book reopens where you left it, even after a change of font size or window.
 
 - **Typography:** font (Iowan Old Style, New York, Georgia, Palatino, Charter,
   Avenir Next, Helvetica Neue), size, line height, margins. EPUB only.
+- **Appearance:** *Match System*, *Light* or *Dark*. Dark inverts the panel like
+  the dark mode of an e-reader: warm light text on near-black, with the paper
+  tone slider warming the text. The library follows; covers keep their colours.
 - **Display:** *Faithful* (16 grays, fine pixels), *Pronounced* (4 grays, coarse
   pixels), *Pronounced 1-bit*, or *Custom*: gray levels, panel pixel size,
   ghosting strength, full-refresh interval, paper tone and grain.

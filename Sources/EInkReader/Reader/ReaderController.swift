@@ -41,6 +41,13 @@ final class ReaderController {
     private var opened = false
 
     private var settings: ReaderSettings
+    /// The newest settings handed to `apply`, applied or still waiting.
+    private var requestedSettings: ReaderSettings
+    /// The system appearance the panel was last drawn for.
+    private var appliedSystemDark = ReaderController.systemIsDark()
+    private var appearanceObservation: NSKeyValueObservation?
+    /// The panel as shown: the chosen look, inverted in dark mode.
+    private var panel: PanelParameters { settings.resolvedPanel(systemIsDark: appliedSystemDark) }
     private var geometry: PageGeometry?
     private var location: PageLocation?
     /// Where to land after the next layout, in layout-independent form.
@@ -69,9 +76,13 @@ final class ReaderController {
         self.openLibrary = openLibrary
         self.openSettings = openSettings
         settings = model.settings
+        requestedSettings = model.settings
         scheduler = RefreshScheduler(interval: model.settings.panel.fullRefreshInterval)
         anchor = model.record(bookID)?.position
         view.controller = self
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in self?.systemAppearanceChanged() }
+        }
         if let device = MTLCreateSystemDefaultDevice() {
             renderer = try? PanelRenderer(device: device)
             view.attach(device: device)
@@ -141,13 +152,13 @@ final class ReaderController {
         let measure = model.record(bookID)?.format == .epub ? settings.typography.fontSize * 36 : nil
         let next = PageGeometry(
             viewSize: view.bounds.size, backingScale: view.backingScale,
-            pixelScale: settings.panel.pixelScale, margin: settings.typography.margin, maxContentWidth: measure)
+            pixelScale: panel.pixelScale, margin: settings.typography.margin, maxContentWidth: measure)
         let geometryChanged = next != geometry
         if let source, let location, anchor == nil {
             anchor = try? await source.position(for: location)
         }
         geometry = next
-        renderer.configure(geometry: next, drawableSize: view.drawableSize, parameters: settings.panel)
+        renderer.configure(geometry: next, drawableSize: view.drawableSize, parameters: panel)
         generation += 1
         cache.removeAll()
         if geometryChanged { scheduler.reset() }
@@ -173,14 +184,17 @@ final class ReaderController {
     /// New settings from the Settings window. A slider sends many values while
     /// it is dragged; only the newest one waiting is applied.
     func apply(_ newSettings: ReaderSettings) {
+        requestedSettings = newSettings
         guard settingsRequests.submit(newSettings) else { return }
         enqueue { [weak self] in await self?.applyPendingSettings() }
     }
 
     private func applyPendingSettings() async {
         guard let newSettings = settingsRequests.take() else { return }
-        let effect = newSettings.changeEffect(from: settings)
+        let systemDark = Self.systemIsDark()
+        let effect = newSettings.changeEffect(from: settings, systemWasDark: appliedSystemDark, systemIsDark: systemDark)
         settings = newSettings
+        appliedSystemDark = systemDark
         scheduler = scheduler.withInterval(newSettings.panel.fullRefreshInterval)
         switch effect {
         case .none:
@@ -189,7 +203,7 @@ final class ReaderController {
             await relayout()
         case .redither, .panelOnly:
             guard let renderer, let geometry, let view else { return }
-            renderer.configure(geometry: geometry, drawableSize: view.drawableSize, parameters: newSettings.panel)
+            renderer.configure(geometry: geometry, drawableSize: view.drawableSize, parameters: panel)
             // Paper, grain and ghosting are applied by the GPU; only fewer or
             // more gray levels change the dithered pages.
             if effect == .redither {
@@ -198,6 +212,18 @@ final class ReaderController {
             }
             await display(kind: scheduler.next(forceFull: true))
         }
+    }
+
+    static func systemIsDark() -> Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    /// The Mac switched between light and dark (by hand or on schedule). Goes
+    /// through the settings path, which ignores it unless the reader follows
+    /// the system.
+    private func systemAppearanceChanged() {
+        guard Self.systemIsDark() != appliedSystemDark else { return }
+        apply(requestedSettings)
     }
 
     // MARK: Showing pages
@@ -217,7 +243,7 @@ final class ReaderController {
     }
 
     private func composedPage(geometry: PageGeometry) async -> GrayImage {
-        let levels = settings.panel.grayLevels
+        let levels = panel.grayLevels
         if let failure {
             return await Self.finish(content: nil, geometry: geometry, status: nil, overlay: .message(title: failure.title, detail: failure.detail), levels: levels)
         }
@@ -240,7 +266,7 @@ final class ReaderController {
         let key = CacheKey(location: location, generation: generation)
         if let cached = cache.value(for: key) { return cached }
         let content = try await source.content(at: location)
-        let page = await Self.finish(content: content, geometry: geometry, status: source.status(for: location), overlay: nil, levels: settings.panel.grayLevels)
+        let page = await Self.finish(content: content, geometry: geometry, status: source.status(for: location), overlay: nil, levels: panel.grayLevels)
         cache.insert(page, for: key)
         return page
     }
@@ -449,7 +475,7 @@ final class ReaderController {
 
     func handleClick(_ event: NSEvent) {
         guard let view, let geometry else { return }
-        let point = view.panelPoint(event, pixelScale: settings.panel.pixelScale)
+        let point = view.panelPoint(event, pixelScale: panel.pixelScale)
         switch overlay {
         case .controls:
             if let action = ControlsLayout(geometry: geometry).action(at: point) { perform(action) } else { setOverlay(nil) }
@@ -472,7 +498,7 @@ final class ReaderController {
     /// Resting the pointer in the top bar for a moment shows the controls.
     func handleMouseMoved(_ event: NSEvent) {
         guard let view, let geometry, overlay == nil else { return }
-        let inBar = ControlsLayout(geometry: geometry).barRect.contains(view.panelPoint(event, pixelScale: settings.panel.pixelScale))
+        let inBar = ControlsLayout(geometry: geometry).barRect.contains(view.panelPoint(event, pixelScale: panel.pixelScale))
         hoverTask?.cancel()
         guard inBar else { return }
         hoverTask = Task { @MainActor [weak self] in

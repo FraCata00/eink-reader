@@ -27,6 +27,14 @@ public struct PanelParameters: Codable, Sendable, Equatable {
     public var paperTone: Float
     /// Amplitude of the static grain, 0…1 of the tone range.
     public var grain: Float
+    /// Inverted panel, as in the dark mode of real e-readers: tone 0 shows as
+    /// light ink, tone 1 as near-black paper. Comes from the appearance setting
+    /// and is never saved with a custom panel.
+    public var isDark = false
+
+    private enum CodingKeys: String, CodingKey {
+        case grayLevels, pixelScale, ghostStrength, ghostDecay, ghostCap, fullRefreshInterval, paperTone, grain
+    }
 
     public init(
         grayLevels: GrayLevels, pixelScale: Int, ghostStrength: Float, ghostDecay: Float,
@@ -61,15 +69,27 @@ public struct PanelParameters: Codable, Sendable, Equatable {
     private static let neutralPaper = RGB(r: 0.93, g: 0.93, b: 0.92)
     private static let warmPaper = RGB(r: 0.94, g: 0.91, b: 0.84)
 
+    private static let lightInk = RGB(r: 0.15, g: 0.15, b: 0.16)
+    private static let darkPaper = RGB(r: 0.09, g: 0.09, b: 0.10)
+    private static let neutralDarkInk = RGB(r: 0.80, g: 0.80, b: 0.79)
+    private static let warmDarkInk = RGB(r: 0.83, g: 0.79, b: 0.70)
+
+    /// The colour of tone 1. In light mode the tone slider warms it; in dark
+    /// mode it is a fixed near-black, since a dimmed panel is never fully black.
     public var paperColor: RGB {
-        // Written as a weighted sum rather than a + (b − a)·t so both ends of the
-        // slider land exactly on the reference colours.
-        let t = paperTone
-        let a = Self.neutralPaper
-        let b = Self.warmPaper
-        return RGB(r: a.r * (1 - t) + b.r * t, g: a.g * (1 - t) + b.g * t, b: a.b * (1 - t) + b.b * t)
+        isDark ? Self.darkPaper : Self.blend(Self.neutralPaper, Self.warmPaper, paperTone)
     }
 
-    /// Never pure black: e-ink pigment reflects some light.
-    public var inkColor: RGB { RGB(r: 0.15, g: 0.15, b: 0.16) }
+    /// The colour of tone 0. In light mode never pure black: e-ink pigment
+    /// reflects some light. In dark mode the tone slider warms the text instead
+    /// of the paper, like the warm front light of an e-reader.
+    public var inkColor: RGB {
+        isDark ? Self.blend(Self.neutralDarkInk, Self.warmDarkInk, paperTone) : Self.lightInk
+    }
+
+    /// Written as a weighted sum rather than a + (b − a)·t so both ends of the
+    /// slider land exactly on the reference colours.
+    private static func blend(_ a: RGB, _ b: RGB, _ t: Float) -> RGB {
+        RGB(r: a.r * (1 - t) + b.r * t, g: a.g * (1 - t) + b.g * t, b: a.b * (1 - t) + b.b * t)
+    }
 }
