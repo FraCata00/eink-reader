@@ -11,7 +11,9 @@ public struct PageGeometry: Sendable, Equatable, Hashable {
     /// Height of the status band, in points.
     public static let statusBandPoints: CGFloat = 28
 
-    public init(viewSize: CGSize, backingScale: CGFloat, pixelScale: Int, margin: Double) {
+    /// `maxContentWidth`, in points, keeps lines to a readable length on wide
+    /// windows: a real e-reader is narrow, and a 3440-pixel line is not a page.
+    public init(viewSize: CGSize, backingScale: CGFloat, pixelScale: Int, margin: Double, maxContentWidth: Double? = nil) {
         let ppp = backingScale / CGFloat(max(pixelScale, 1))
         panelPixelsPerPoint = ppp
         panelWidth = max(1, Int((viewSize.width * ppp).rounded(.down)))
@@ -21,9 +23,13 @@ public struct PageGeometry: Sendable, Equatable, Hashable {
         let width = CGFloat(panelWidth)
         let height = CGFloat(panelHeight)
         statusRect = CGRect(x: 0, y: height - band, width: width, height: band)
+        var contentWidth = max(1, width - 2 * inset)
+        if let maxContentWidth {
+            contentWidth = min(contentWidth, (CGFloat(maxContentWidth) * ppp).rounded())
+        }
         contentRect = CGRect(
-            x: inset, y: inset,
-            width: max(1, width - 2 * inset),
+            x: ((width - contentWidth) / 2).rounded(.down), y: inset,
+            width: contentWidth,
             height: max(1, height - inset - band))
     }
 

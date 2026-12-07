@@ -67,6 +67,22 @@ struct EPUBPageSourceTests {
         #expect(start <= offset && offset < next)
     }
 
+    @Test("The first page keeps position zero across prefetching and a new layout")
+    func firstPageStaysFirst() async throws {
+        let source = try await laidOut()
+        let first = try await source.location(for: ReadingPosition.epub(spineIndex: 0, progression: 0))
+        #expect(first == .epub(spineIndex: 0, page: 0))
+        _ = try await source.content(at: first)
+        if let next = try await source.location(after: first) { _ = try await source.content(at: next) }
+        #expect(try await source.position(for: first) == .epub(spineIndex: 0, progression: 0))
+        let wide = PageGeometry(viewSize: CGSize(width: 1720, height: 720), backingScale: 2, pixelScale: 1, margin: 48, maxContentWidth: 684)
+        try await source.layout(geometry: wide, typography: Typography())
+        let again = try await source.location(for: ReadingPosition.epub(spineIndex: 0, progression: 0))
+        #expect(again == .epub(spineIndex: 0, page: 0))
+        _ = try await source.content(at: again)
+        #expect(try await source.position(for: again) == .epub(spineIndex: 0, progression: 0))
+    }
+
     @Test("Turning past the end of a chapter goes to the next one, and back")
     func crossesChapterBoundary() async throws {
         let source = try await laidOut()

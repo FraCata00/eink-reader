@@ -21,6 +21,9 @@ struct EInkReaderApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 900, height: 1100)
+        // Each book remembers its page; bringing back every full-screen reader at
+        // launch would cost a full set of panel surfaces per window.
+        .restorationBehavior(.disabled)
 
         Settings {
             SettingsView()

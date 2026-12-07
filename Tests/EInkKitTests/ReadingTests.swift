@@ -23,6 +23,16 @@ struct PageGeometryTests {
         #expect(external.contentRect.minX == 48)
     }
 
+    @Test("A reading measure caps and centres the text column on wide windows")
+    func measureCapsWidth() {
+        let wide = PageGeometry(viewSize: CGSize(width: 3440, height: 1440), backingScale: 1, pixelScale: 1, margin: 48, maxContentWidth: 684)
+        #expect(wide.contentRect.width == 684)
+        #expect(wide.contentRect.midX == 1720)
+        #expect(wide.contentRect.minY == 48)
+        let narrow = PageGeometry(viewSize: CGSize(width: 600, height: 800), backingScale: 2, pixelScale: 1, margin: 48, maxContentWidth: 684)
+        #expect(narrow.contentRect.width == 1008)   // the margins already make it narrower
+    }
+
     @Test("The pronounced presets halve the panel resolution")
     func pronouncedHalvesPanelResolution() {
         let coarse = PageGeometry(viewSize: CGSize(width: 1440, height: 900), backingScale: 2, pixelScale: 2, margin: 48)

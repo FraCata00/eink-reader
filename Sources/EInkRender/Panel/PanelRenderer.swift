@@ -30,6 +30,7 @@ public final class PanelRenderer {
     private var panelSize = (width: 0, height: 0)
     private var drawableSize = (width: 0, height: 0)
     private var lastFrameBuffer: MTLCommandBuffer?
+    static let grainTile = 256
 
     public init(device: MTLDevice) throws {
         self.device = device
@@ -69,9 +70,11 @@ public final class PanelRenderer {
             current = 0
             partial = false
         }
-        if drawableSize.width != self.drawableSize.width || drawableSize.height != self.drawableSize.height || grain == nil {
-            self.drawableSize = drawableSize
-            let noise = GrainTexture.make(width: max(drawableSize.width, 1), height: max(drawableSize.height, 1), seed: 1)
+        self.drawableSize = drawableSize
+        if grain == nil {
+            // A small tile repeated across the screen: random noise does not
+            // visibly repeat, and a full-screen texture would cost megabytes.
+            let noise = GrainTexture.make(width: Self.grainTile, height: Self.grainTile, seed: 1)
             let texture = makeTexture(.r8Unorm, (noise.width, noise.height), fill: 0, bytesPerPixel: 1)
             upload(noise.pixels, to: texture, bytesPerRow: noise.width)
             grain = texture
