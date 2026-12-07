@@ -89,10 +89,17 @@
         (document.head || document.documentElement).appendChild(style);
       }
       style.textContent = css;
-      if (document.fonts && document.fonts.ready) await document.fonts.ready;
-      await Promise.all(Array.from(document.images).map(function (img) {
-        return img.complete ? null : new Promise(function (resolve) { img.onload = img.onerror = resolve; });
+      // Fonts and images are local (everything else is blocked), but a broken
+      // file must not hold up the page: wait at most two seconds.
+      const limit = new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      const fonts = document.fonts && document.fonts.ready ? document.fonts.ready : null;
+      const images = Promise.all(Array.from(document.images).map(function (img) {
+        return img.complete ? null : new Promise(function (resolve) {
+          img.addEventListener("load", resolve);
+          img.addEventListener("error", resolve);
+        });
       }));
+      await Promise.race([Promise.all([fonts, images]), limit]);
       // Reading a layout property forces a synchronous layout. Animation frames
       // are not an option: WebKit never fires them in a window nobody can see.
       void scroller().scrollWidth;

@@ -30,6 +30,15 @@ public final class EPUBPaginator {
     private let slots: [Slot]
     private let navigation = NavigationWaiter()
     private var pageSize = CGSize(width: 600, height: 800)
+    /// Panel pixels per point: snapshots are requested at this density, whatever
+    /// screen the hidden host window happens to be on.
+    private var pixelsPerPoint: CGFloat = 2
+    /// Calls run one at a time. Each one loads a chapter into a slot and then
+    /// talks to it across several awaits; interleaved, a second call could
+    /// reload the slot under the first.
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var blockingInstalled = false
     private var typography = Typography()
     private var generation = 0
     private var clock = 0
@@ -52,14 +61,30 @@ public final class EPUBPaginator {
         return source
     }()
 
+    /// The helper script runs in its own JavaScript world: the book's DOM is
+    /// shared, its globals are not, so a book cannot replace `__eink`.
+    static let world = WKContentWorld.world(name: "eink")
+
+    /// Everything but local files is blocked: a book must not reach the network,
+    /// neither to stall layout on a dead image host nor to report that it is
+    /// being read.
+    static let blockingRules = """
+        [{"trigger": {"url-filter": ".*"}, "action": {"type": "block"}},
+         {"trigger": {"url-filter": "^file:"}, "action": {"type": "ignore-previous-rules"}},
+         {"trigger": {"url-filter": "^data:"}, "action": {"type": "ignore-previous-rules"}},
+         {"trigger": {"url-filter": "^about:"}, "action": {"type": "ignore-previous-rules"}}]
+        """
+
     init(host: OffscreenWebHost, book: EPUBBook) {
         self.host = host
         self.book = book
         slots = (0..<2).map { _ in
             let configuration = WKWebViewConfiguration()
             configuration.suppressesIncrementalRendering = true
+            // The book's own scripts never run; the helper is not page content.
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = false
             configuration.userContentController.addUserScript(
-                WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+                WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
             let webView = WKWebView(frame: .zero, configuration: configuration)
             webView.setValue(false, forKey: "drawsBackground")
             host.add(webView)
@@ -69,9 +94,11 @@ public final class EPUBPaginator {
     }
 
     /// Page size in points: one CSS pixel per point, so font sizes are physical.
-    func configure(pageSizePoints: CGSize, typography: Typography) {
-        guard pageSizePoints != pageSize || typography != self.typography || generation == 0 else { return }
-        pageSize = CGSize(width: pageSizePoints.width.rounded(.down), height: pageSizePoints.height.rounded(.down))
+    func configure(pageSizePoints: CGSize, pixelsPerPoint: CGFloat, typography: Typography) {
+        self.pixelsPerPoint = pixelsPerPoint
+        let size = CGSize(width: pageSizePoints.width.rounded(.down), height: pageSizePoints.height.rounded(.down))
+        guard size != pageSize || typography != self.typography || generation == 0 else { return }
+        pageSize = size
         self.typography = typography
         generation += 1
         cachedCounts = [:]
@@ -83,19 +110,26 @@ public final class EPUBPaginator {
     func cachedPageCount(spineIndex: Int) -> Int? { cachedCounts[spineIndex] }
 
     func pageCount(spineIndex: Int) async throws -> Int {
-        try await slot(for: spineIndex).pageCount
+        await acquire(); defer { release() }
+        return try await slot(for: spineIndex).pageCount
     }
 
     func totalLength(spineIndex: Int) async throws -> Int {
-        try await slot(for: spineIndex).totalLength
+        await acquire(); defer { release() }
+        return try await slot(for: spineIndex).totalLength
     }
 
     func snapshot(spineIndex: Int, page: Int) async throws -> CGImage {
+        await acquire(); defer { release() }
         let slot = try await slot(for: spineIndex)
         _ = try await call(slot, "return window.__eink.goTo(page)", ["page": min(max(page, 0), slot.pageCount - 1)])
         let configuration = WKSnapshotConfiguration()
         configuration.rect = CGRect(origin: .zero, size: pageSize)
         configuration.afterScreenUpdates = true
+        // snapshotWidth is in points of the host window's screen; ask for as
+        // many of those as give one bitmap pixel per panel pixel.
+        let hostScale = host.window.backingScaleFactor
+        configuration.snapshotWidth = NSNumber(value: Double(pageSize.width * pixelsPerPoint / hostScale))
         let image = try await slot.webView.takeSnapshot(configuration: configuration)
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw EPUBPaginatorError.snapshotFailed
@@ -104,11 +138,13 @@ public final class EPUBPaginator {
     }
 
     func offset(spineIndex: Int, page: Int) async throws -> Int {
+        await acquire(); defer { release() }
         let slot = try await slot(for: spineIndex)
         return try await int(call(slot, "return window.__eink.offsetAtPage(page)", ["page": page]))
     }
 
     func page(spineIndex: Int, offset: Int) async throws -> Int {
+        await acquire(); defer { release() }
         let slot = try await slot(for: spineIndex)
         let page = try await int(call(slot, "return window.__eink.pageForOffset(offset)", ["offset": offset]))
         return min(max(page, 0), slot.pageCount - 1)
@@ -116,6 +152,7 @@ public final class EPUBPaginator {
 
     /// The page of the element with `fragment` as its id, or nil if there is none.
     func page(spineIndex: Int, fragment: String) async throws -> Int? {
+        await acquire(); defer { release() }
         let slot = try await slot(for: spineIndex)
         let page = try await int(call(slot, "return window.__eink.pageForFragment(id)", ["id": fragment]))
         return page < 0 ? nil : min(page, slot.pageCount - 1)
@@ -123,7 +160,32 @@ public final class EPUBPaginator {
 
     // MARK: Loading
 
+    private func acquire() async {
+        guard busy else { busy = true; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func release() {
+        if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
+    }
+
+    /// Fails closed: no chapter loads unless the network is blocked.
+    private func installBlocking() async throws {
+        guard !blockingInstalled else { return }
+        let list: WKContentRuleList?
+        do {
+            list = try await WKContentRuleListStore.default()
+                .compileContentRuleList(forIdentifier: "eink-local-only", encodedContentRuleList: Self.blockingRules)
+        } catch {
+            throw EPUBPaginatorError.loadFailed("content rules: \(error)")
+        }
+        guard let list else { throw EPUBPaginatorError.loadFailed("content rules did not compile") }
+        for slot in slots { slot.webView.configuration.userContentController.add(list) }
+        blockingInstalled = true
+    }
+
     private func slot(for spineIndex: Int) async throws -> Slot {
+        try await installBlocking()
         clock += 1
         if let slot = slots.first(where: { $0.spineIndex == spineIndex && $0.generation == generation }) {
             slot.lastUsed = clock
@@ -149,7 +211,7 @@ public final class EPUBPaginator {
 
     private func call(_ slot: Slot, _ body: String, _ arguments: [String: Any]) async throws -> Any? {
         do {
-            return try await slot.webView.callAsyncJavaScript(body, arguments: arguments, in: nil, contentWorld: .page)
+            return try await slot.webView.callAsyncJavaScript(body, arguments: arguments, in: nil, contentWorld: Self.world)
         } catch {
             throw EPUBPaginatorError.script(String(describing: error))
         }
@@ -164,21 +226,23 @@ public final class EPUBPaginator {
 /// Turns WKNavigationDelegate callbacks into awaitable loads.
 @MainActor
 private final class NavigationWaiter: NSObject, WKNavigationDelegate {
+    /// Keyed by navigation, not by web view: the callbacks of a load that was
+    /// replaced must not resume the waiter of the load that replaced it.
     private var waiting: [ObjectIdentifier: CheckedContinuation<Void, any Error>] = [:]
 
     func wait(for webView: WKWebView, navigation: WKNavigation?) async throws {
-        guard navigation != nil else { throw EPUBPaginatorError.loadFailed("navigation did not start") }
+        guard let navigation else { throw EPUBPaginatorError.loadFailed("navigation did not start") }
         try await withCheckedThrowingContinuation { continuation in
-            waiting[ObjectIdentifier(webView)] = continuation
+            waiting[ObjectIdentifier(navigation)] = continuation
         }
     }
 
-    private func finish(_ webView: WKWebView, _ error: (any Error)?) {
-        guard let continuation = waiting.removeValue(forKey: ObjectIdentifier(webView)) else { return }
+    private func finish(_ navigation: WKNavigation?, _ error: (any Error)?) {
+        guard let navigation, let continuation = waiting.removeValue(forKey: ObjectIdentifier(navigation)) else { return }
         if let error { continuation.resume(throwing: EPUBPaginatorError.loadFailed(String(describing: error))) } else { continuation.resume() }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(webView, nil) }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(webView, error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish(webView, error) }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(navigation, nil) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(navigation, error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish(navigation, error) }
 }

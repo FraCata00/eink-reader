@@ -8,8 +8,11 @@ public final class EPUBPageSource: PageSource {
     let paginator: EPUBPaginator
     private let book: EPUBBook
     /// Spine indexes in reading order: linear items only, unless a book marks
-    /// everything non-linear, in which case all of them.
+    /// everything non-linear, in which case all of them. Items whose file is
+    /// missing from the archive are left out: they could never be shown, and
+    /// stopping on one would end the book there.
     private let readingOrder: [Int]
+    private let readable: Set<Int>
     private let byteSizes: [Int]
 
     public init(book: EPUBBook, host: OffscreenWebHost) {
@@ -17,16 +20,19 @@ public final class EPUBPageSource: PageSource {
         title = book.title
         tableOfContents = TOCFlattening.flatten(book.toc)
         paginator = EPUBPaginator(host: host, book: book)
-        let linear = book.spine.indices.filter { book.spine[$0].linear }
-        readingOrder = linear.isEmpty ? Array(book.spine.indices) : linear
+        let present = book.spine.indices.filter { FileManager.default.fileExists(atPath: book.spine[$0].url.path) }
+        let linear = present.filter { book.spine[$0].linear }
+        readingOrder = linear.isEmpty ? present : linear
+        readable = Set(present)
         byteSizes = book.spine.map(\.byteSize)
     }
 
     public func layout(geometry: PageGeometry, typography: Typography) async throws {
+        guard !readingOrder.isEmpty else { throw EPUBPaginatorError.loadFailed("no chapter of this book can be read") }
         let ppp = geometry.panelPixelsPerPoint
         paginator.configure(
             pageSizePoints: CGSize(width: geometry.contentRect.width / ppp, height: geometry.contentRect.height / ppp),
-            typography: typography)
+            pixelsPerPoint: ppp, typography: typography)
     }
 
     public func content(at location: PageLocation) async throws -> CGImage {
@@ -52,6 +58,7 @@ public final class EPUBPageSource: PageSource {
         guard case .epub(let spine, let progression) = position.clamped(spineCount: book.spine.count) else {
             return .epub(spineIndex: readingOrder.first ?? 0, page: 0)
         }
+        guard readable.contains(spine) else { return .epub(spineIndex: nearestReadable(to: spine), page: 0) }
         let total = try await paginator.totalLength(spineIndex: spine)
         let offset = Int((progression * Double(total)).rounded())
         return .epub(spineIndex: spine, page: try await paginator.page(spineIndex: spine, offset: offset))
@@ -69,6 +76,7 @@ public final class EPUBPageSource: PageSource {
         guard case .epub(let spine, let fragment) = target, book.spine.indices.contains(spine) else {
             return .epub(spineIndex: readingOrder.first ?? 0, page: 0)
         }
+        guard readable.contains(spine) else { return .epub(spineIndex: nearestReadable(to: spine), page: 0) }
         if let fragment, let page = try await paginator.page(spineIndex: spine, fragment: fragment) {
             return .epub(spineIndex: spine, page: page)
         }
@@ -89,6 +97,11 @@ public final class EPUBPageSource: PageSource {
         return StatusInfo(
             chapterTitle: chapter?.title, page: page + 1, pageCount: count,
             bookProgress: BookProgress.fraction(spineByteSizes: byteSizes, spineIndex: spine, progression: progression))
+    }
+
+    /// The first chapter in reading order at or after `spine`, else the last one.
+    private func nearestReadable(to spine: Int) -> Int {
+        readingOrder.first { $0 >= spine } ?? readingOrder.last ?? 0
     }
 
     private func components(_ location: PageLocation) throws -> (Int, Int) {
