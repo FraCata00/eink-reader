@@ -4,12 +4,13 @@ import Foundation
 import ImageIO
 
 public enum CoverRenderer {
-    /// A gray cover for the library: the EPUB's cover image, else a PDF's first
+    /// A gray cover for the library: the EPUB's cover image (see
+    /// `EPUBLoader.peek`), else a PDF's first
     /// page, else a typographic cover. Never fails; a library tile always shows
     /// something.
-    public static func cover(for record: BookRecord, epub: EPUBBook?, size: (width: Int, height: Int)) async -> GrayImage {
+    public static func cover(for record: BookRecord, coverImage: Data?, size: (width: Int, height: Int)) async -> GrayImage {
         await Task.detached(priority: .utility) {
-            if let url = epub?.coverURL, let image = loadImage(url) {
+            if let coverImage, let image = decode(coverImage) {
                 let canvas = GrayCanvas(width: size.width, height: size.height)
                 canvas.draw(image, fittedIn: CGRect(x: 0, y: 0, width: size.width, height: size.height))
                 return canvas.image()
@@ -22,8 +23,8 @@ public enum CoverRenderer {
         }.value
     }
 
-    private static func loadImage(_ url: URL) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    private static func decode(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 

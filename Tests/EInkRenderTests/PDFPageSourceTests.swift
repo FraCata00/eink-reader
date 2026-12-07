@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageIO
 import Foundation
 import Testing
 import EInkKit
@@ -68,16 +69,28 @@ struct CoverRendererTests {
         let record = BookRecord(
             id: BookID(rawValue: "x"), url: URL(fileURLWithPath: "/missing/Book.pdf"), format: .pdf,
             title: "A Missing Book", author: "Nobody")
-        let cover = await CoverRenderer.cover(for: record, epub: nil, size: (200, 300))
+        let cover = await CoverRenderer.cover(for: record, coverImage: nil, size: (200, 300))
         #expect(cover.width == 200 && cover.height == 300)
         #expect(cover.pixels.contains { $0 < 128 })
+    }
+
+    @Test("An EPUB's cover image is used when it decodes")
+    func epubCoverImage() async throws {
+        let black = GrayImage(width: 20, height: 30, fill: 0).makeCGImage()
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, black, nil)
+        CGImageDestinationFinalize(destination)
+        let record = BookRecord(id: BookID(rawValue: "e"), url: URL(fileURLWithPath: "/x.epub"), format: .epub, title: "E", author: nil)
+        let cover = await CoverRenderer.cover(for: record, coverImage: data as Data, size: (100, 150))
+        #expect(cover[x: 50, y: 75] < 32)
     }
 
     @Test("A PDF's cover is its first page")
     func pdfCover() async throws {
         let url = try PDFFixture.make(pages: 2)
         let record = BookRecord(id: BookID(rawValue: "p"), url: url, format: .pdf, title: "P", author: nil)
-        let cover = await CoverRenderer.cover(for: record, epub: nil, size: (120, 160))
+        let cover = await CoverRenderer.cover(for: record, coverImage: nil, size: (120, 160))
         #expect(cover.pixels.contains { $0 < 64 })
     }
 }
