@@ -10,6 +10,8 @@
     <string>EInkReader</string>
     <key>CFBundleIdentifier</key>
     <string>dev.fracata00.einkreader</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
